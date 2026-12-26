@@ -1,4 +1,17 @@
 ---
+- name: Check external network before modifying the project
+  when: use_dkr_net | bool
+  block:
+    - name: Inspect shared network
+      community.docker.docker_network_info:
+        name: "{{ dkr_network }}"
+      register: traefik_network
+
+    - name: Require an existing external network
+      ansible.builtin.assert:
+        that: traefik_network.exists
+        fail_msg: "Provision {{ dkr_network }} with the Docker role first or disable use_dkr_net."
+
 - name: Creates directory
   ansible.builtin.file:
     path: "{{ item }}"
@@ -18,18 +31,22 @@
   ansible.builtin.file:
     path: "{{ traefik_logs }}/traefik.log"
     state: touch
+    access_time: preserve
+    modification_time: preserve
 
-- name: Copy traefik conf
+- name: Install certificate and private key from the controller
   ansible.builtin.copy:
-    src: "{{ item.src }}"
-    dest: "{{ item.dest }}"
+    src: "{{ traefik_cert_src | default('cert') }}/{{ item }}"
+    dest: "{{ traefik_home }}/cert/{{ item }}"
     owner: "{{ adm_user }}"
     group: "{{ adm_group }}"
-    mode: '0644'
-    backup: true
-  with_items:
-    - { src: 'cert', dest: '{{ traefik_home }}' }
-  when: use_cert
+    mode: '0600'
+  loop:
+    - "{{ traefik_cert }}"
+    - "{{ traefik_key }}"
+  when: use_cert | bool
+  register: traefik_material
+  diff: false
 
 - name: Copy Cert file
   ansible.builtin.template:
@@ -41,7 +58,8 @@
     backup: false
   with_items:
     - { src: 'cert.toml.j2', dest: '{{ traefik_home }}/rules/cert.toml' }
-  when: use_cert
+  when: use_cert | bool
+  register: traefik_tls_config
 
 - name: Copy file
   ansible.builtin.template:
@@ -56,8 +74,10 @@
     - { src: 'docker-compose.yml.j2', dest: '{{ traefik_home }}/docker-compose.yml' }
     - { src: 'middlewares.yml.j2', dest: '{{ traefik_home }}/rules/middlewares.yml' }
     - { src: 'routers.yml.j2', dest: '{{ traefik_home }}/rules/routers.yml' }
+  register: traefik_files
 
-- name: Restart traefik
-  ansible.builtin.shell: echo success
-  notify:
-    Restart traefik
+- name: Ensure traefik is running and apply changed configuration
+  community.docker.docker_compose_v2:
+    project_src: "{{ traefik_home }}"
+    state: present
+    recreate: "{{ 'always' if (traefik_files.changed or traefik_material.changed or traefik_tls_config.changed) else 'auto' }}"

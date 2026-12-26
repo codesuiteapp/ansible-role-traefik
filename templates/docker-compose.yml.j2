@@ -53,9 +53,9 @@ services:
     restart: unless-stopped
 {% if use_extra_hosts %}
     extra_hosts:
-    {% for host in extra_hosts %}
-    - {{ host }}
-    {% endfor %}
+{% for host in extra_hosts %}
+      - {{ host }}
+{% endfor %}
 {% endif %}
 {% if use_dkr_net %}
     networks:
